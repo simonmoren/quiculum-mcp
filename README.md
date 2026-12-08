@@ -22,7 +22,7 @@ Allt körs lokalt på din dator. Inget skickas någon annanstans än till Quicul
 ## 1. Installera
 
 ```bash
-git clone https://github.com/<ditt-användarnamn>/quiculum-mcp.git
+git clone https://github.com/simonmoren/quiculum-mcp.git
 cd quiculum-mcp
 python3 -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
