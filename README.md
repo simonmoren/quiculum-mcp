@@ -9,7 +9,21 @@ En MCP-server som låter Claude läsa ditt schema och provschema från Quiculum,
 | Verktyg | Vad det gör |
 |---|---|
 | `get_schedule(start_date, days)` | Lektioner per dag med tid, sal, lärare och lektionsinfo |
-| `get_upcoming_tests(days_ahead)` | Prov och inlämningar som gäller dig |
+| `get_upcoming_tests(days_ahead)` | Prov och inlämningar från provschemat som gäller dig |
+| `get_courses_and_grades()` | Dina kurser med betyg och status, plus meritvärde |
+| `get_assessments()` | Omdömen (delbedömningar) som lärarna lagt in |
+| `get_attendance(from_date, to_date)` | Frånvaro totalt och per kurs, i minuter och procent |
+| `get_assignments()` | Uppgifter och inlämningar med status |
+| `get_messages(limit)` | Dina senaste meddelanden (markeras inte som lästa) |
+| `get_notifications(limit)` | Dina senaste notiser |
+| `get_teachers()` | Dina lärare och mentorer |
+| `get_lunch_menu(start_date, days)` | Skolans lunchmeny |
+
+Alla verktyg läser bara. Inget ändras i Quiculum.
+
+Exempel på frågor: "Vad blir det för lunch imorgon?", "Hur mycket frånvaro har jag i Matte 5?", "Vilka uppgifter har jag inte lämnat in?", "Vad är mitt meritvärde just nu?", "Har jag fått några nya meddelanden?"
+
+Vilka delar som har data beror på hur din skola använder Quiculum. Om till exempel lunchmenyn eller omdömen inte används på din skola blir listorna tomma.
 
 Allt körs lokalt på din dator. Inget skickas någon annanstans än till Quiculum och din skolas Microsoft-inloggning.
 
@@ -68,7 +82,7 @@ Du anger skolmejl och lösenord. De sparas i datorns nyckelring (Nyckelhanterare
 python quiculum_mcp.py test
 ```
 
-Visar morgondagens schema och prov de närmaste 30 dagarna. Fungerar det här fungerar det i Claude.
+Visar morgondagens schema och prov de närmaste 30 dagarna, och kollar att de andra verktygen svarar. Fungerar det här fungerar det i Claude.
 
 ## 5. Koppla till Claude-skrivbordsappen
 

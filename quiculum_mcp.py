@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import asyncio
 import getpass
+import html
 import json
 import os
+import re
 import sys
 import time
 from datetime import date, datetime, timedelta
@@ -351,6 +353,209 @@ async def get_upcoming_tests(days_ahead: int = 60) -> list[dict]:
     return out
 
 
+def _text(s: str | None) -> str:
+    """Gör om Quiculums HTML-text till vanlig text."""
+    if not s:
+        return ""
+    s = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>", "\n", s)
+    s = html.unescape(re.sub(r"<[^>]+>", "", s))
+    lines = [" ".join(line.split()) for line in s.splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+def _pct(part: int | float, total: int | float) -> float | None:
+    return round(100 * part / total, 1) if total else None
+
+
+@mcp.tool()
+async def get_lunch_menu(start_date: str | None = None, days: int = 5) -> list[dict]:
+    """Skolans lunchmeny. start_date som YYYY-MM-DD (standard: idag), days = antal dagar framåt (max 31)."""
+    start = _parse_date(start_date)
+    end = start + timedelta(days=max(1, min(days, 31)) - 1)
+    menus = await _get("/api/lunchmenu/")
+    out = [
+        {"date": _d(m.get("date")), "menu": _text(m.get("text"))}
+        for m in menus
+        if start.isoformat() <= _d(m.get("date")) <= end.isoformat()
+    ]
+    return sorted(out, key=lambda m: m["date"])
+
+
+@mcp.tool()
+async def get_courses_and_grades() -> dict:
+    """Mina kurser med betyg och status, samt meritvärde. Status-koderna kommer direkt från Quiculum."""
+    me = await _me()
+    courses = await _get(f"/api/students/{me}/studyoverview")
+    gradings = {g.get("courseId"): g for g in await _get(f"/api/students/{me}/studyoverview/gradings")}
+    try:
+        merit = await _get(f"/api/students/{me}/meritvalues")
+    except RuntimeError:
+        merit = None
+
+    out = []
+    for c in courses:
+        g = gradings.get(c.get("courseId")) or {}
+        out.append(
+            {
+                "course": c.get("courseName"),
+                "grade": g.get("grade"),
+                "failed": g.get("hasFailedGrade", False),
+                "status": c.get("studentCourseStatus"),
+                "grade_type": c.get("gradeType"),
+                "teachers": ", ".join(c.get("teacherNames") or []),
+            }
+        )
+    out.sort(key=lambda c: (c["grade"] is None, c["course"] or ""))
+    result: dict[str, Any] = {"courses": out}
+    if merit:
+        result["merit"] = {
+            "merit_value": merit.get("meritValue"),
+            "grade_points": merit.get("gradePoints"),
+            "comparative_points": merit.get("comparativePoints"),
+            "merit_points": merit.get("meritPoints"),
+        }
+    return result
+
+
+@mcp.tool()
+async def get_assessments() -> list[dict]:
+    """Omdömen (delbedömningar) som lärarna har lagt in, per kurs."""
+    me = await _me()
+    names = {c.get("courseId"): c.get("courseName") for c in await _get(f"/api/students/{me}/studyoverview")}
+    items = await _get(f"/api/students/{me}/studyoverview/partialjudgements")
+    out = []
+    for p in items:
+        out.append(
+            {
+                "courses": [names.get(i, i) for i in p.get("courseIds") or []],
+                "date": _d(p.get("date") or p.get("createdDate")),
+                "judgement": p.get("judgement") or p.get("grade") or p.get("name") or p.get("title"),
+                "comment": _text(p.get("comment") or p.get("text") or p.get("description")),
+                "teacher": p.get("teacherName") or p.get("creatorName"),
+                # Allt annat Quiculum skickar, ifall fälten heter något annat på din skola
+                "raw": {k: v for k, v in p.items() if isinstance(v, (str, int, float, bool)) and v not in ("", None)},
+            }
+        )
+    return out
+
+
+@mcp.tool()
+async def get_attendance(from_date: str | None = None, to_date: str | None = None) -> dict:
+    """Min frånvaro, totalt och per kurs. Datum som YYYY-MM-DD (standard: från 1 augusti i år/läsåret till idag)."""
+    me = await _me()
+    today = date.today()
+    default_from = date(today.year if today.month >= 8 else today.year - 1, 8, 1)
+    start = _parse_date(from_date) if from_date else default_from
+    end = _parse_date(to_date)
+
+    total = await _get(
+        "/api/attendancesummary",
+        {"studentId": me, "startDate": start.isoformat(), "endDate": end.isoformat()},
+    )
+    per_course = await _get(
+        f"/api/students/{me}/studyoverview/attendance",
+        {"fromDate": start.isoformat(), "toDate": end.isoformat()},
+    )
+    names = {c.get("courseId"): c.get("courseName") for c in await _get(f"/api/students/{me}/studyoverview")}
+
+    def row(a: dict) -> dict:
+        t = a.get("minutesTotal") or 0
+        return {
+            "minutes_absent": a.get("minutesAbsent") or 0,
+            "minutes_invalid_absent": a.get("minutesInvalidAbsent") or 0,
+            "minutes_total": t,
+            "absent_percent": _pct(a.get("minutesAbsent") or 0, t),
+            "invalid_absent_percent": _pct(a.get("minutesInvalidAbsent") or 0, t),
+        }
+
+    courses = [{"course": names.get(a.get("courseId"), a.get("courseId")), **row(a)} for a in per_course]
+    courses.sort(key=lambda c: -(c["absent_percent"] or 0))
+    return {"from": start.isoformat(), "to": end.isoformat(), "total": row(total), "courses": courses}
+
+
+@mcp.tool()
+async def get_messages(limit: int = 10) -> dict:
+    """Mina senaste meddelanden i Quiculum. Läser bara: meddelandena markeras inte som lästa."""
+    params = {"skip": 0, "take": max(1, min(limit, 50))}
+    data = await _get("/api/messages/received", params)
+    out = []
+    for m in data.get("items", []):
+        sender = m.get("sender") or {}
+        out.append(
+            {
+                "time": (m.get("time") or "")[:16],
+                "from": sender.get("name") or f"{sender.get('firstName', '')} {sender.get('lastName', '')}".strip(),
+                "role": m.get("senderRoleTranslated"),
+                "subject": m.get("subject"),
+                "text": _text(m.get("text")),
+                "attachments": len(m.get("attachments") or []),
+            }
+        )
+    return {"unread": data.get("countNew"), "total": data.get("countAll"), "messages": out}
+
+
+@mcp.tool()
+async def get_assignments() -> list[dict]:
+    """Mina uppgifter och inlämningar med status (t.ex. NotSubmitted, Submitted)."""
+    me = await _me()
+    data = await _get("/api/assignments")
+    items = data.get("items", []) if isinstance(data, dict) else data
+    out = []
+    for a in items:
+        mine = next(
+            (p for p in a.get("assignmentParticipants") or [] if p.get("studentId") == me),
+            (a.get("assignmentParticipants") or [{}])[0],
+        )
+        out.append(
+            {
+                "title": a.get("title"),
+                "course": a.get("course"),
+                "teacher": a.get("owner"),
+                "start": f"{_d(a.get('startDate'))} {a.get('startTime') or ''}".strip(),
+                "due": f"{_d(a.get('endDate'))} {a.get('endTime') or ''}".strip(),
+                "status": mine.get("status"),
+                "type": a.get("type"),
+            }
+        )
+    out.sort(key=lambda a: a["due"])
+    return out
+
+
+@mcp.tool()
+async def get_teachers() -> list[dict]:
+    """Mina lärare och mentorer, med ämnen."""
+    me = await _me()
+    teachers = await _get(f"/api/students/{me}/teachers")
+    out = [
+        {
+            "name": f"{t.get('firstName', '')} {t.get('lastName', '')}".strip() or t.get("name"),
+            "alias": t.get("alias"),
+            "mentor": t.get("isMentor", False),
+            "subjects": t.get("subjectNames") or [],
+        }
+        for t in teachers
+        if t.get("active", True)
+    ]
+    out.sort(key=lambda t: (not t["mentor"], t["name"]))
+    return out
+
+
+@mcp.tool()
+async def get_notifications(limit: int = 10) -> list[dict]:
+    """Mina senaste notiser i Quiculum (nya prov, uppgifter, meddelanden osv.)."""
+    data = await _get("/api/systemnotices", {"skip": 0, "take": max(1, min(limit, 50))})
+    return [
+        {
+            "time": (n.get("time") or "")[:16],
+            "title": n.get("title"),
+            "text": _text(n.get("text")),
+            "module": (n.get("module") or {}).get("name") or n.get("moduleId"),
+            "seen": n.get("isViewed"),
+        }
+        for n in data.get("items", [])
+    ]
+
+
 # ---------------------------------------------------------- CLI-kommandon ---
 
 
@@ -376,6 +581,23 @@ async def test() -> None:
     schedule = await get_schedule(tomorrow, 1)
     tests = await get_upcoming_tests(30)
     print(json.dumps({"schema_imorgon": schedule, "prov_30_dagar": tests}, ensure_ascii=False, indent=2))
+    # Resten testas bara att de svarar, så att inget personligt skrivs ut i onödan
+    for name, fn in [
+        ("lunch", lambda: get_lunch_menu(None, 1)),
+        ("kurser_och_betyg", get_courses_and_grades),
+        ("omdomen", get_assessments),
+        ("franvaro", lambda: get_attendance(None, None)),
+        ("meddelanden", lambda: get_messages(3)),
+        ("uppgifter", get_assignments),
+        ("larare", get_teachers),
+        ("notiser", lambda: get_notifications(3)),
+    ]:
+        try:
+            r = await fn()
+            n = len(r) if isinstance(r, list) else len(r.get("courses") or r.get("messages") or r)
+            print(f"OK   {name} ({n})")
+        except Exception as e:  # noqa: BLE001
+            print(f"FEL  {name}: {e}")
     if _ctx:
         await _ctx.close()
 
