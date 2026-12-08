@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Gamla kopior
+*.bak
+*.fore-adfs-fix
+
+# Lokala filer som kan innehålla personlig info
+.env
+debug.png
+profile/
+.quiculum-mcp/
+
+# macOS
+.DS_Store
