@@ -418,22 +418,44 @@ async def get_courses_and_grades() -> dict:
 
 
 @mcp.tool()
-async def get_assessments() -> list[dict]:
-    """Omdömen (delbedömningar) som lärarna har lagt in, per kurs."""
+async def get_assessments(course: str | None = None) -> list[dict]:
+    """Omdömen per kurs, med lärarens kommentar (ofta provresultat, t.ex. "Prov 1: 11/9/2 B").
+    course = filtrera på kursnamn (del av namnet räcker, t.ex. "Fysik"). Kurser utan publicerat omdöme visas inte."""
     me = await _me()
-    names = {c.get("courseId"): c.get("courseName") for c in await _get(f"/api/students/{me}/studyoverview")}
-    items = await _get(f"/api/students/{me}/studyoverview/partialjudgements")
-    out = []
-    for p in items:
+    courses = await _get(f"/api/students/{me}/studyoverview")
+    if course:
+        courses = [c for c in courses if course.lower() in (c.get("courseName") or "").lower()]
+
+    async def one(c: dict) -> dict | None:
+        try:
+            j = await _get(f"/api/students/{me}/courses/{c.get('courseId')}/simplejudgement")
+        except RuntimeError:
+            return None
+        if not j or not j.get("published"):
+            return None
+        return {
+            "course": j.get("courseName") or c.get("courseName"),
+            "level": j.get("scaleText"),
+            "comment": _text(j.get("text")),
+            "updated": j.get("updatedTime"),
+        }
+
+    out = [r for r in await asyncio.gather(*(one(c) for c in courses)) if r]
+    out.sort(key=lambda r: r["updated"] or "", reverse=True)
+
+    # Delbedömningar (används inte av alla skolor)
+    try:
+        partial = await _get(f"/api/students/{me}/studyoverview/partialjudgements")
+    except RuntimeError:
+        partial = []
+    names = {c.get("courseId"): c.get("courseName") for c in courses}
+    for p in partial or []:
         out.append(
             {
-                "courses": [names.get(i, i) for i in p.get("courseIds") or []],
-                "date": _d(p.get("date") or p.get("createdDate")),
-                "judgement": p.get("judgement") or p.get("grade") or p.get("name") or p.get("title"),
+                "course": ", ".join(str(names.get(i, i)) for i in p.get("courseIds") or []),
+                "level": p.get("judgement") or p.get("grade") or p.get("name") or p.get("title"),
                 "comment": _text(p.get("comment") or p.get("text") or p.get("description")),
-                "teacher": p.get("teacherName") or p.get("creatorName"),
-                # Allt annat Quiculum skickar, ifall fälten heter något annat på din skola
-                "raw": {k: v for k, v in p.items() if isinstance(v, (str, int, float, bool)) and v not in ("", None)},
+                "updated": p.get("date") or p.get("createdDate"),
             }
         )
     return out

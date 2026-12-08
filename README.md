@@ -11,7 +11,7 @@ En MCP-server som låter Claude läsa ditt schema och provschema från Quiculum,
 | `get_schedule(start_date, days)` | Lektioner per dag med tid, sal, lärare och lektionsinfo |
 | `get_upcoming_tests(days_ahead)` | Prov och inlämningar från provschemat som gäller dig |
 | `get_courses_and_grades()` | Dina kurser med betyg och status, plus meritvärde |
-| `get_assessments()` | Omdömen (delbedömningar) som lärarna lagt in |
+| `get_assessments(course)` | Omdömen per kurs med lärarens kommentar (ofta provresultat) |
 | `get_attendance(from_date, to_date)` | Frånvaro totalt och per kurs, i minuter och procent |
 | `get_assignments()` | Uppgifter och inlämningar med status |
 | `get_messages(limit)` | Dina senaste meddelanden (markeras inte som lästa) |
